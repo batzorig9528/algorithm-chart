@@ -1,12 +1,21 @@
 import type { Db } from "@/lib/server/db";
 import type { Prisma } from "@/lib/generated/prisma/client";
 import { runBlocks, sameOutput } from "@/lib/judge";
+import { runPythonTests } from "@/lib/judge-python";
 import type { Block } from "@/lib/flow";
+import { PROBLEM_LANGUAGES } from "@/types/problem";
+import {
+  JUDGED_LANGUAGES as SHARED_JUDGED,
+  MAX_CODE_LENGTH,
+} from "@/lib/problem-language";
 import type {
   Problem,
   ProblemInput,
+  ProblemLanguage,
+  StarterCode,
   SubmitResult,
   TestInput,
+  TestOutcome,
 } from "@/types/problem";
 
 const include = {
@@ -14,8 +23,50 @@ const include = {
   tests: { orderBy: { position: "asc" } },
 } satisfies Prisma.ProblemInclude;
 type Row = Prisma.ProblemGetPayload<{ include: typeof include }>;
+// The list needs only the samples and a count, not every hidden test row.
+const listInclude = {
+  author: { select: { name: true, email: true } },
+  tests: { where: { isSample: true }, orderBy: { position: "asc" } },
+  _count: { select: { tests: true } },
+} satisfies Prisma.ProblemInclude;
+type ListRow = Prisma.ProblemGetPayload<{ include: typeof listInclude }>;
 
-function toProblem(row: Row, solved: boolean): Problem {
+export const LANGUAGES: readonly ProblemLanguage[] = PROBLEM_LANGUAGES;
+// Languages the judge can currently run ("c" cannot).
+export const JUDGED_LANGUAGES: readonly ProblemLanguage[] = SHARED_JUDGED;
+export { MAX_CODE_LENGTH };
+const MAX_STARTER_CODE = MAX_CODE_LENGTH;
+const CURRICULUM_KEY = /^[a-z0-9][a-z0-9._-]{0,99}$/i;
+
+// Thrown by createProblem when curriculumKey is already taken.
+export class DuplicateCurriculumKeyError extends Error {
+  constructor() {
+    super("Энэ хөтөлбөрийн түлхүүртэй бодлого аль хэдийн байна.");
+  }
+}
+
+function cleanLanguages(value: unknown): ProblemLanguage[] {
+  const list = Array.isArray(value)
+    ? LANGUAGES.filter((l) => value.includes(l))
+    : [];
+  return list.length ? list : ["blocks"];
+}
+
+function cleanStarterCode(value: unknown): StarterCode {
+  const out: StarterCode = {};
+  if (value && typeof value === "object" && !Array.isArray(value))
+    for (const l of LANGUAGES) {
+      const code = (value as Record<string, unknown>)[l];
+      if (typeof code === "string") out[l] = code;
+    }
+  return out;
+}
+
+function toProblem(
+  row: Row | ListRow,
+  solved: boolean,
+  withStarterCode: boolean,
+): Problem {
   return {
     id: row.id,
     title: row.title,
@@ -25,9 +76,17 @@ function toProblem(row: Row, solved: boolean): Problem {
     level: row.level,
     tag: row.tag,
     blocks: row.blocks as Problem["blocks"],
+    languages: cleanLanguages(row.languages),
+    ...(withStarterCode
+      ? { starterCode: cleanStarterCode(row.starterCode) }
+      : {}),
+    grade: row.grade,
+    lesson: row.lesson,
+    track: row.track,
+    curriculumKey: row.curriculumKey,
     authorName: row.author?.name ?? row.author?.email ?? null,
     createdAt: row.createdAt.toISOString(),
-    testCount: row.tests.length,
+    testCount: "_count" in row ? row._count.tests : row.tests.length,
     samples: row.tests
       .filter((t) => t.isSample)
       .map((t) => ({ input: t.input, expected: t.expected })),
@@ -40,8 +99,12 @@ export const MAX_TESTS = 30;
 const MAX_TEST_TEXT = 2000;
 
 // Returns cleaned input, or an error message for the teacher.
+// curriculumKey is reserved for importers/seed: it is only honoured with
+// { allowCurriculumKey: true }; the public HTTP routes leave it off, so a
+// teacher-supplied key is ignored.
 export function parseProblemInput(
   value: unknown,
+  options: { allowCurriculumKey?: boolean } = {},
 ): { ok: true; input: ProblemInput } | { ok: false; error: string } {
   const v = (value ?? {}) as Record<string, unknown>;
   const text = (x: unknown) => (typeof x === "string" ? x.trim() : "");
@@ -52,6 +115,12 @@ export function parseProblemInput(
     outputFormat: text(v.outputFormat),
     level: text(v.level),
     tag: text(v.tag),
+    languages: ["blocks"] as ProblemLanguage[],
+    starterCode: {} as StarterCode,
+    grade: null as number | null,
+    lesson: null as number | null,
+    track: null as string | null,
+    curriculumKey: null as string | null,
     tests: [] as TestInput[],
   };
   if (!input.title) return { ok: false, error: "Бодлогын нэрээ бичнэ үү." };
@@ -70,6 +139,50 @@ export function parseProblemInput(
     return { ok: false, error: "Шошго 60 тэмдэгтээс хэтрэхгүй байх ёстой." };
   if (input.level && !LEVELS.includes(input.level))
     return { ok: false, error: "Түвшин буруу байна." };
+
+  if (v.languages !== undefined) {
+    if (
+      !Array.isArray(v.languages) ||
+      v.languages.length === 0 ||
+      !v.languages.every((l) => LANGUAGES.includes(l as ProblemLanguage))
+    )
+      return { ok: false, error: "Хэл буруу байна." };
+    input.languages = LANGUAGES.filter((l) =>
+      (v.languages as unknown[]).includes(l),
+    );
+  }
+  if (v.starterCode !== undefined) {
+    input.starterCode = cleanStarterCode(v.starterCode);
+    if (
+      Object.keys(input.starterCode).some(
+        (l) => !input.languages.includes(l as ProblemLanguage),
+      )
+    )
+      return { ok: false, error: "Анхны код сонгоогүй хэл дээр байна." };
+    if (
+      Object.values(input.starterCode).some((c) => c.length > MAX_STARTER_CODE)
+    )
+      return { ok: false, error: "Анхны код хэт урт байна." };
+  }
+  for (const field of ["grade", "lesson"] as const) {
+    const n = v[field];
+    if (n === undefined || n === null || n === "") continue;
+    if (typeof n !== "number" || !Number.isInteger(n) || n < 0 || n > 1000)
+      return { ok: false, error: "Анги/хичээлийн дугаар буруу байна." };
+    input[field] = n;
+  }
+  for (const field of ["track", "curriculumKey"] as const) {
+    if (field === "curriculumKey" && !options.allowCurriculumKey) continue;
+    const raw = v[field];
+    if (raw === undefined || raw === null) continue;
+    if (typeof raw !== "string")
+      return { ok: false, error: "Текст буруу байна." };
+    const t = raw.trim();
+    if (t.length > 100) return { ok: false, error: "Текст хэт урт байна." };
+    if (field === "curriculumKey" && t && !CURRICULUM_KEY.test(t))
+      return { ok: false, error: "Хөтөлбөрийн түлхүүр буруу байна." };
+    input[field] = t || null;
+  }
 
   if (!Array.isArray(v.tests) || v.tests.length === 0)
     return { ok: false, error: "Дор хаяж нэг тест нэмнэ үү." };
@@ -117,10 +230,10 @@ export async function listProblems(
   userId: number | null = null,
 ): Promise<Problem[]> {
   const [rows, solved] = await Promise.all([
-    db.problem.findMany({ include, orderBy: { id: "asc" } }),
+    db.problem.findMany({ include: listInclude, orderBy: { id: "asc" } }),
     solvedIds(db, userId),
   ]);
-  return rows.map((row) => toProblem(row, solved.has(row.id)));
+  return rows.map((row) => toProblem(row, solved.has(row.id), false));
 }
 
 export async function getProblem(
@@ -130,7 +243,7 @@ export async function getProblem(
 ): Promise<Problem | null> {
   const row = await db.problem.findUnique({ where: { id }, include });
   if (!row) return null;
-  return toProblem(row, (await solvedIds(db, userId)).has(id));
+  return toProblem(row, (await solvedIds(db, userId)).has(id), true);
 }
 
 export async function createProblem(
@@ -139,15 +252,26 @@ export async function createProblem(
   input: ProblemInput,
 ): Promise<Problem> {
   const { tests, ...fields } = input;
-  const row = await db.problem.create({
-    data: {
-      ...fields,
-      authorId,
-      tests: { create: tests.map((t, position) => ({ ...t, position })) },
-    },
-    include,
-  });
-  return toProblem(row, false);
+  let row: Row;
+  try {
+    row = await db.problem.create({
+      data: {
+        ...fields,
+        authorId,
+        tests: { create: tests.map((t, position) => ({ ...t, position })) },
+      },
+      include,
+    });
+  } catch (e) {
+    // curriculumKey is the only unique column besides id.
+    if (
+      input.curriculumKey !== null &&
+      (e as { code?: string } | null)?.code === "P2002"
+    )
+      throw new DuplicateCurriculumKeyError();
+    throw e;
+  }
+  return toProblem(row, false, true);
 }
 
 export async function deleteProblem(db: Db, id: number): Promise<boolean> {
@@ -155,34 +279,105 @@ export async function deleteProblem(db: Db, id: number): Promise<boolean> {
   return count > 0;
 }
 
-// Runs the student's blocks against every test; records the solve for a signed-in
-// user only when all of them pass. Returns null if the problem doesn't exist.
+// Whole-submission time budget for Python; tests after it are failed unrun. Scales
+// with the test count because every test starts a fresh child (~0.2 s, much more on a
+// loaded host). Capped so queue wait (5 s) + budget stays under the route's
+// maxDuration (30 s) with room for database time.
+export const pythonBudgetMs = (tests: number): number =>
+  Math.min(22000, 3000 + 700 * tests);
+const MAX_GOT_LENGTH = 2000;
+
+export type JudgeOptions = { signal?: AbortSignal };
+
+export type Submission =
+  | { language: "blocks"; blocks: Block[] }
+  | { language: Exclude<ProblemLanguage, "blocks">; code: string };
+// The submission cannot be judged at all (maps to HTTP 400).
+export type JudgeRejected = { rejected: string };
+
+// Judges the student's blocks (or Python code) against every test; records the
+// solve for a signed-in user only when all of them pass. Returns null if the
+// problem doesn't exist. A bare Block[] means a blocks submission.
 export async function judgeSubmission(
   db: Db,
   problemId: number,
-  blocks: Block[],
+  submission: Block[],
   userId: number | null,
-): Promise<SubmitResult | null> {
+  options?: JudgeOptions,
+): Promise<SubmitResult | null>;
+export async function judgeSubmission(
+  db: Db,
+  problemId: number,
+  submission: Submission,
+  userId: number | null,
+  options?: JudgeOptions,
+): Promise<SubmitResult | JudgeRejected | null>;
+export async function judgeSubmission(
+  db: Db,
+  problemId: number,
+  submission: Block[] | Submission,
+  userId: number | null,
+  options: JudgeOptions = {},
+): Promise<SubmitResult | JudgeRejected | null> {
+  const sub: Submission = Array.isArray(submission)
+    ? { language: "blocks", blocks: submission }
+    : submission;
+  const problem = await db.problem.findUnique({
+    where: { id: problemId },
+    select: { languages: true },
+  });
+  if (!problem) return null;
+  if (!JUDGED_LANGUAGES.includes(sub.language))
+    return { rejected: "Энэ хэлийг одоогоор шалгах боломжгүй байна." };
+  if (!cleanLanguages(problem.languages).includes(sub.language))
+    return { rejected: "Энэ бодлогод тухайн хэлээр бодохыг зөвшөөрөөгүй." };
+  if (sub.language !== "blocks" && sub.code.length > MAX_CODE_LENGTH)
+    return { rejected: "Код хэт урт байна." };
+
   const tests = await db.testCase.findMany({
     where: { problemId },
     orderBy: { position: "asc" },
   });
-  if (
-    tests.length === 0 &&
-    !(await db.problem.findUnique({ where: { id: problemId } }))
-  )
-    return null;
 
-  const results = tests.map((t, index) => {
-    const run = runBlocks(blocks, t.input);
+  // Every test runs in its own fresh sandbox child. Python throws
+  // SandboxUnavailableError / SandboxBusyError, which the route maps to 503.
+  const runs: { output: string[]; error?: string }[] =
+    sub.language === "blocks"
+      ? tests.map((t) => runBlocks(sub.blocks, t.input))
+      : await runPythonTests(
+          sub.code,
+          tests.map((t) => t.input),
+          {
+            // Samples first: the shared budget can only run out on hidden tests.
+            order: [
+              ...tests.flatMap((t, i) => (t.isSample ? [i] : [])),
+              ...tests.flatMap((t, i) => (t.isSample ? [] : [i])),
+            ],
+            timeoutMs: 2000,
+            totalMs: pythonBudgetMs(tests.length),
+            signal: options.signal,
+          },
+        );
+  const results: TestOutcome[] = tests.map((t, index) => {
+    const run = runs[index];
     const passed = !run.error && sameOutput(run.output, t.expected);
+    // A hidden test's result is just {index, sample:false, passed}: no error text at
+    // all, so wrong answer, exception, time-out, crash, memory bomb and empty output
+    // are byte-identical (error text can echo stdin, and "timeout vs wrong answer"
+    // would be an input oracle). Only timing remains (see judge-python.ts).
+    // Samples keep the detailed text.
+    const error = t.isSample ? run.error : undefined;
     return {
       index,
       sample: t.isSample,
       passed,
-      ...(run.error ? { error: run.error } : {}),
+      ...(error ? { error } : {}),
       ...(t.isSample
-        ? { input: t.input, expected: t.expected, got: run.output.join("\n") }
+        ? {
+            input: t.input,
+            expected: t.expected,
+            got: run.output.join("\n").slice(0, MAX_GOT_LENGTH),
+          }
         : {}),
     };
   });
@@ -192,8 +387,9 @@ export async function judgeSubmission(
   if (allPassed && userId !== null) {
     await db.problemSolve.upsert({
       where: { userId_problemId: { userId, problemId } },
-      update: {},
-      create: { userId, problemId },
+      // language = latest passing language
+      update: { language: sub.language },
+      create: { userId, problemId, language: sub.language },
     });
     saved = true;
   }

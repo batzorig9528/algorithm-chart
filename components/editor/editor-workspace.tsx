@@ -3,6 +3,7 @@ import { useEditor } from "@/contexts/editor-context";
 import { BlockPalette } from "./block-palette";
 import { ProjectToolbar } from "./project-toolbar";
 import { EditorToolbar } from "./editor-toolbar";
+import { LanguageTabs } from "./language-tabs";
 import { FlowCanvas } from "./flow-canvas";
 import { VariablesPanel } from "./variables-panel";
 import { ExecutionConsole } from "./execution-console";
@@ -16,6 +17,7 @@ export function EditorWorkspace() {
       <main className="main-workspace">
         <ProjectToolbar />
         <EditorToolbar />
+        <LanguageTabs />
         <div className="editor-body">
           <FlowCanvas />
           <VariablesPanel />

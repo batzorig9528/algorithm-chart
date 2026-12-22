@@ -1,5 +1,5 @@
 "use client";
-import { useEffect, useMemo, useState } from "react";
+import { useEffect, useMemo, useRef, useState } from "react";
 import { useRouter } from "next/navigation";
 import {
   block,
@@ -21,12 +21,27 @@ import {
   updateProjectBlock,
   removeProjectBlock,
 } from "@/lib/project-tree";
-import type { Slot, EditorModal, BlockDraft, Log } from "@/types/editor";
+import {
+  defaultSolveLanguage,
+  draftKey,
+  resultLines,
+  solveTabs,
+  starterFor,
+  submitBody,
+  submitErrorMessage,
+  type SolveLanguage,
+} from "@/lib/problem-language";
+import { useAuth } from "@/contexts/auth-context";
+import type { AuthUser } from "@/types/auth";
+import type { Slot, EditorModal, BlockDraft } from "@/types/editor";
 import { useProject } from "./use-project";
 import { useExecution } from "./use-execution";
 
 export function useEditorController() {
   const router = useRouter();
+  const { user, ready: authReady, openModal } = useAuth();
+  // A 401 means the session ended; remembered per user object so a new login clears it.
+  const [expiredFor, setExpiredFor] = useState<AuthUser | null | undefined>();
   const projectState = useProject();
   const {
     project,
@@ -57,6 +72,24 @@ export function useEditorController() {
   const [toast, setToast] = useState("");
   const [checking, setChecking] = useState(false);
   const [checkCount, setCheckCount] = useState(0);
+  // The opened library problem in full (incl. starter code) and the student's
+  // chosen solving language; the Python draft lives next to the blocks.
+  const problemId = project.problemId;
+  const [problemDetail, setProblemDetail] = useState<Problem | null>(null);
+  const [language, setLanguage] = useState<SolveLanguage>("blocks");
+  const [code, setCodeState] = useState("");
+  const initialisedFor = useRef<number | null>(null);
+  const detail = problemDetail?.id === problemId ? problemDetail : null;
+  const solveLanguages = detail ? solveTabs(detail.languages) : [];
+  const activeLanguage: SolveLanguage = solveLanguages.includes(language)
+    ? language
+    : (solveLanguages[0] ?? "blocks");
+  const unjudgedOnly = !!detail && solveLanguages.length === 0;
+  const needsLogin =
+    activeLanguage === "python" &&
+    !!detail &&
+    authReady &&
+    (!user || expiredFor === user);
   const generated = useMemo(() => {
     try {
       return { code: pythonCode(project.blocks), error: "" };
@@ -88,6 +121,52 @@ export function useEditorController() {
     ]),
   ].filter(Boolean);
 
+  useEffect(() => {
+    if (!problemId) {
+      setProblemDetail(null);
+      initialisedFor.current = null;
+      return;
+    }
+    let cancelled = false;
+    fetch(`/api/problems/${problemId}`)
+      .then((res) => (res.ok ? res.json() : null))
+      .then((data) => !cancelled && setProblemDetail(data?.problem ?? null))
+      .catch(() => !cancelled && setProblemDetail(null));
+    return () => {
+      cancelled = true;
+    };
+  }, [problemId, checkCount]);
+  // Once per opened problem: pick the default tab and restore the saved draft.
+  useEffect(() => {
+    if (!detail || initialisedFor.current === detail.id) return;
+    initialisedFor.current = detail.id;
+    setLanguage(defaultSolveLanguage(detail.languages) ?? "blocks");
+    let saved: string | null = null;
+    try {
+      saved = localStorage.getItem(draftKey(detail.id, "python"));
+    } catch {
+      /* Starter code is used when storage is unavailable. */
+    }
+    setCodeState(saved ?? starterFor(detail, "python"));
+  }, [detail]);
+  function setCode(next: string) {
+    setCodeState(next);
+    if (!problemId) return;
+    try {
+      localStorage.setItem(draftKey(problemId, "python"), next);
+    } catch {
+      /* The draft stays in memory. */
+    }
+  }
+  function resetCode() {
+    if (!problemId) return;
+    try {
+      localStorage.removeItem(draftKey(problemId, "python"));
+    } catch {
+      /* Ignore. */
+    }
+    setCodeState(starterFor(detail, "python"));
+  }
   useEffect(() => {
     if (!toast) return;
     const timer = setTimeout(() => setToast(""), 3000);
@@ -287,53 +366,28 @@ export function useEditorController() {
     setTab("flow");
     router.push("/editor");
   }
-  // Sends the blocks to the server judge and prints each test's outcome in the console.
+  // Sends the solution (blocks or Python) to the server judge and prints each test's outcome in the console.
   async function check() {
-    const problemId = project.problemId;
-    if (!problemId || busy || checking) return;
+    if (!problemId || busy || checking || unjudgedOnly || needsLogin) return;
     setChecking(true);
     execution.setLogs([{ type: "system", text: "Тестүүдээр шалгаж байна..." }]);
     try {
       const res = await fetch(`/api/problems/${problemId}/submit`, {
         method: "POST",
         headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({ blocks: project.blocks }),
+        body: JSON.stringify(submitBody(activeLanguage, project.blocks, code)),
       });
-      const data: SubmitResult & { error?: string } = await res.json();
+      const data: SubmitResult & { error?: string } = await res
+        .json()
+        .catch(() => ({}) as SubmitResult & { error?: string });
       if (!res.ok) {
+        if (res.status === 401) setExpiredFor(user);
         execution.setLogs([
-          { type: "error", text: data.error || "Шалгаж чадсангүй." },
+          { type: "error", text: submitErrorMessage(res.status, data.error) },
         ]);
         return;
       }
-      const lines: Log[] = data.results.map((r) => {
-        const name = r.sample
-          ? `Тест ${r.index + 1}`
-          : `Нууц тест ${r.index + 1}`;
-        if (r.passed) return { type: "success", text: `${name} ✓` };
-        const detail = r.error
-          ? ` — ${r.error}`
-          : r.sample
-            ? ` — оролт: ${r.input?.replace(/\n/g, ", ")} · хүлээгдсэн: ${r.expected?.replace(/\n/g, ", ")} · гарсан: ${r.got?.replace(/\n/g, ", ") || "—"}`
-            : "";
-        return { type: "error", text: `${name} ✗${detail}` };
-      });
-      lines.push(
-        data.allPassed
-          ? {
-              type: "success",
-              text: `Бүх тест давлаа (${data.passed}/${data.total}).${
-                data.saved
-                  ? " Бодлого хадгалагдлаа."
-                  : " Нэвтэрч орвол бодлого хадгалагдана."
-              }`,
-            }
-          : {
-              type: "error",
-              text: `${data.passed}/${data.total} тест давлаа.`,
-            },
-      );
-      execution.setLogs(lines);
+      execution.setLogs(resultLines(data));
       setCheckCount((c) => c + 1);
     } catch {
       execution.setLogs([{ type: "error", text: "Сүлжээний алдаа гарлаа." }]);
@@ -413,6 +467,16 @@ export function useEditorController() {
     check,
     checking,
     checkCount,
+    problemDetail: detail,
+    solveLanguages,
+    language: activeLanguage,
+    setLanguage,
+    unjudgedOnly,
+    needsLogin,
+    openLogin: () => openModal("login"),
+    code,
+    setCode,
+    resetCode,
     saveProblem,
   };
 }

@@ -1,28 +1,11 @@
 "use client";
-import { useEffect, useState } from "react";
 import { CheckCircle2 } from "lucide-react";
 import { useEditor } from "@/contexts/editor-context";
-import type { Problem } from "@/types/problem";
 
 // Statement details (formats and sample tests) of the opened library problem.
 export function ProblemPanel() {
-  const { project, checkCount } = useEditor();
-  const problemId = project.problemId;
-  const [problem, setProblem] = useState<Problem | null>(null);
-
-  useEffect(() => {
-    if (!problemId) return;
-    let cancelled = false;
-    fetch(`/api/problems/${problemId}`)
-      .then((res) => (res.ok ? res.json() : null))
-      .then((data) => !cancelled && setProblem(data?.problem ?? null))
-      .catch(() => !cancelled && setProblem(null));
-    return () => {
-      cancelled = true;
-    };
-  }, [problemId, checkCount]);
-
-  if (!problemId || problem?.id !== problemId) return null;
+  const { problemDetail: problem } = useEditor();
+  if (!problem) return null;
   return (
     <section className="problem-panel">
       <div className="inspector-heading">

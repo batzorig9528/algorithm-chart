@@ -143,3 +143,57 @@
     grid-template-columns: 1fr;
   }
 }
+
+.problem-filters {
+  display: grid;
+  gap: 10px;
+  margin-top: 22px;
+}
+.chip-row {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 8px;
+}
+.filter-chip {
+  border: 1px solid var(--line);
+  border-radius: 999px;
+  padding: 6px 14px;
+  min-height: 32px;
+  font-size: 12px;
+  color: var(--ink);
+  background: var(--k6);
+  cursor: pointer;
+}
+.filter-chip:hover {
+  border-color: var(--purple);
+}
+.filter-chip[aria-pressed="true"] {
+  background: var(--purple);
+  border-color: var(--purple);
+  color: #fff;
+}
+.curriculum-label {
+  display: block;
+  margin-bottom: 8px;
+  font-size: 11px;
+  font-weight: 600;
+  color: var(--purple);
+}
+.lang-badges {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 6px;
+  margin-top: 10px;
+}
+.lang-badge {
+  border: 1px solid var(--line);
+  border-radius: 6px;
+  padding: 2px 8px;
+  font-size: 10px;
+  font-family: var(--mono);
+  color: var(--muted);
+  background: var(--purple-light);
+}
+.lang-badge.lang-c {
+  font-style: italic;
+}

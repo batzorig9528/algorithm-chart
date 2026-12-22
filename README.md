@@ -4,13 +4,13 @@ Next.js, React, TypeScript дээрх Монгол интерфэйстэй ви
 
 ## Ажиллуулах
 
-Node.js 20.9+ болон PostgreSQL шаардлагатай.
+Node.js 22.13+ (Python шалгагчийн `--permission` горимд хэрэгтэй), PostgreSQL шаардлагатай. Python шалгагч POSIX (macOS/Linux, `/bin/sh`) орчинд ажиллана.
 
 ```sh
 cp .env.example .env        # DATABASE_URL-аа бөглөнө
 npm install                 # Prisma client-ийг автоматаар үүсгэнэ
 npm run db:migrate          # хүснэгтүүд үүсгэнэ
-npm run db:seed             # жишээ бодлогууд + (SEED_TEACHER_* байвал) багшийн аккаунт
+npm run db:seed             # жишээ бодлого + 80 хөтөлбөрийн бодлого + (SEED_TEACHER_* байвал) багшийн аккаунт
 npm run dev
 ```
 
@@ -46,6 +46,21 @@ SQLite файл serverless хост дээр хадгалагддаггүй ту
 3. Environment variables: `DATABASE_URL` (Neon-ийн pooled холболт), заавал биш `DIRECT_URL` (direct холболт, migration-д), `TEE_API_BASE_URL`.
 4. Deploy хийхэд `vercel-build` скрипт `prisma migrate deploy`-г автоматаар ажиллуулна.
 5. Эхний удаа seed хийх: өөрийн компьютер дээрээ `DATABASE_URL`, `SEED_TEACHER_EMAIL`, `SEED_TEACHER_PASSWORD`-ийг Neon-ийн утгаар тохируулаад `npm run db:seed`.
+
+### Seed ба deploy
+
+- `npm run db:seed`: хөтөлбөрийн (Python/C, 80 бодлого) импорт давтан ажиллуулахад аюулгүй (idempotent): байгаа бодлогыг дарж бичихгүй, устгахгүй. Starter жишээнүүдийг зөвхөн хүснэгт хоосон үед үүсгэнэ. `SEED_TEACHER_EMAIL` ба `SEED_TEACHER_PASSWORD` тохируулсан үед л багшийн аккаунт үүсгэж/шинэчилнэ. Production-д эдгээр хувьсагчийг байнга үлдээхгүй (seed хийсний дараа устгана).
+- Deploy (`vercel-build`) зөвхөн `prisma migrate deploy` + `next build` ажиллуулна; seed автоматаар ажиллахгүй.
+- Vercel төслийн Node хувилбарыг **22.x** болгож тохируулна (Project Settings -> Node.js Version).
+- Python илгээлт нэг хүсэлтэд ~27 секундэд хүртэл үргэлжилнэ (5 с дараалал + хамгийн ихдээ 22 с). `app/api/problems/[id]/submit/route.ts` дахь `maxDuration = 30` нь төлөвлөгөөний хязгаарт багтах ёстой (Hobby үндсэн 10 с, Fluid compute-тай үед 60 с хүртэл; Pro 300 с хүртэл). Хязгаар бага бол хүсэлт дундуур таслагдана (sandbox процессууд өөрсдийн хязгаараар дуусна).
+
+### Python шалгагч
+
+Python бодлогыг сервер дээр шалгана: оюутны код Skulpt-ээр тусдаа `node --permission` child процесст ажиллана (файл бичих, child process, worker, env-гүй; тест бүр шинэ процесс). `--permission` эсвэл `/bin/sh` байхгүй орчинд шалгагч хаалттай унаж (fail closed) **503** буцаана, кодыг серверийн процесст ажиллуулахгүй. Дэлгэрэнгүй: `lib/judge-python.ts`.
+
+**ЗАЙЛШГҮЙ: платформын түвшинд гарах сүлжээг (egress) хаана.** Node-ийн permission model сүлжээг хязгаарладаггүй. Skulpt-ээс гарсан код дурын хаяг руу холбогдож болзошгүй тул firewall/security group-ээр хамгийн багадаа cloud metadata хаяг `169.254.169.254`-г, ерөнхийдөө sandbox-оос гарах бүх сүлжээг хаана. Үүнгүй бол production-д Python шалгагчийг идэвхжүүлж болохгүй.
+
+Анхаарах: Skulpt нь CPython биш, зарим нарийн ялгаа (float хэвлэлт, зарим стандарт сангийн функц) байж болно. `npm run verify:curriculum` нь хөтөлбөрийн бүх жишиг шийдлийг локал `python3`-ээр (CPython), `npm test` нь тэдгээрийн дэд олонлогийг сервер Skulpt-ээр шалгана (бүгдийг: `RUN_FULL_CURRICULUM=1 npm test`). Оношлогоо: `JUDGE_DEBUG=1` нь тест бүрийн child эхлэх/ажиллах хугацааг stderr-д гаргана.
 
 Тест: `npm test` нь `DATABASE_URL`-г ашиглана. Тест бүх хүснэгтийг цэвэрлэдэг тул `DATABASE_URL` локал (localhost) Postgres үед л DB-тэй тестүүд ажиллана, үгүй бол алгасна (мэдсээр байж хүчээр ажиллуулах бол `ALLOW_REMOTE_TEST_DB=1`).
 
@@ -133,6 +148,7 @@ PYGAME_RUNTIME_TESTS=1 npx playwright test tests/pygame.spec.ts --workers=1
 ## Шалгах
 
 Python кодын тестэд `python3` шаардлагатай.
+`npm run verify:curriculum` нь хөтөлбөрийн бодлого бүрийг `parseProblemInput`-оор шалгаж, жишиг шийдлийг `python3`-ээр бүх тестэд ажиллуулна (давхардсан нэр, тест, шийдлийг starter жишээнүүдтэй хамт шалгана).
 
 ```sh
 npm test

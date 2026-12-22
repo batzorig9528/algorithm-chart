@@ -5,15 +5,34 @@ import { useEditor } from "@/contexts/editor-context";
 import { IconButton } from "@/components/ui/icon-button";
 import { FlowDiagram } from "./flow-diagram";
 import { PythonView } from "./python-view";
+import { PythonSolution } from "./python-solution";
 export function FlowCanvas() {
-  const { project, setSelected, setSlot, tab, zoom, setZoom, insert, busy } =
-    useEditor();
+  const {
+    project,
+    setSelected,
+    setSlot,
+    tab,
+    zoom,
+    setZoom,
+    insert,
+    busy,
+    language,
+    solveLanguages,
+  } = useEditor();
+  const solvingPython = language === "python" && solveLanguages.length > 0;
   const canvas = useRef<HTMLDivElement>(null);
   return (
     <section className="canvas-section">
       <div
         className="canvas"
         ref={canvas}
+        {...(solveLanguages.length > 1
+          ? {
+              id: "language-panel",
+              role: "tabpanel",
+              "aria-labelledby": `language-tab-${language}`,
+            }
+          : {})}
         onClick={(e) => {
           if (e.target === e.currentTarget) {
             setSelected(null);
@@ -21,7 +40,9 @@ export function FlowCanvas() {
           }
         }}
       >
-        {tab === "flow" ? (
+        {solvingPython ? (
+          <PythonSolution />
+        ) : tab === "flow" ? (
           <div className="diagram" style={{ zoom: zoom / 100 }}>
             {project.blocks.length === 0 && (
               <div className="empty-workspace">

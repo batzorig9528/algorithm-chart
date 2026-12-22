@@ -29,11 +29,20 @@ export function EditorToolbar() {
     project,
     check,
     checking,
+    language,
+    solveLanguages,
+    unjudgedOnly,
+    needsLogin,
   } = useEditor();
+  const solvingPython = language === "python" && solveLanguages.length > 0;
 
   return (
     <div className="editor-toolbar">
-      <div className="view-tabs">
+      <div
+        className="view-tabs"
+        style={solvingPython ? { visibility: "hidden" } : undefined}
+        aria-hidden={solvingPython}
+      >
         <button
           className={tab === "flow" ? "active" : ""}
           onClick={() => setTab("flow")}
@@ -68,7 +77,7 @@ export function EditorToolbar() {
         </IconButton>
         <button
           className="button step-button"
-          disabled={status === "running" || status === "input"}
+          disabled={solvingPython || status === "running" || status === "input"}
           onClick={() => start(false)}
         >
           <SkipForward size={15} />
@@ -77,7 +86,8 @@ export function EditorToolbar() {
         {project.problemId && (
           <button
             className="button check-button"
-            disabled={busy || checking}
+            disabled={busy || checking || unjudgedOnly || needsLogin}
+            title={needsLogin ? "Python код шалгахын тулд нэвтэрнэ үү" : undefined}
             onClick={check}
           >
             <CheckCircle2 size={15} />
@@ -92,7 +102,7 @@ export function EditorToolbar() {
         ) : (
           <button
             className="button run-button"
-            disabled={status === "input"}
+            disabled={solvingPython || status === "input"}
             onClick={() => start(true)}
           >
             <Play size={14} fill="currentColor" />

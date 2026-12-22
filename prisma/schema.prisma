@@ -36,21 +36,31 @@ model Session {
 }
 
 model Problem {
-  id           Int            @id @default(autoincrement())
-  title        String
+  id            Int            @id @default(autoincrement())
+  title         String
   // Full statement: description + input/output format; examples are the sample tests.
-  description  String         @default("")
-  inputFormat  String         @default("") @map("input_format")
-  outputFormat String         @default("") @map("output_format")
-  level        String         @default("")
-  tag          String         @default("")
+  description   String         @default("")
+  inputFormat   String         @default("") @map("input_format")
+  outputFormat  String         @default("") @map("output_format")
+  level         String         @default("")
+  tag           String         @default("")
   // Starter blocks (lib/flow Block[]); empty for teacher-written problems.
-  blocks       Json           @default("[]")
-  authorId     Int?           @map("author_id")
-  createdAt    DateTime       @default(now()) @map("created_at")
-  author       User?          @relation(fields: [authorId], references: [id], onDelete: SetNull)
-  tests        TestCase[]
-  solves       ProblemSolve[]
+  blocks        Json           @default("[]")
+  // Allowed solution languages: JSON array of "blocks" | "python" | "c".
+  languages     Json           @default("[\"blocks\"]")
+  // Starter code per language, e.g. { "python": "..." }.
+  starterCode   Json           @default("{}") @map("starter_code")
+  // TEE curriculum placement (null for teacher-written problems).
+  grade         Int?
+  lesson        Int?
+  track         String?
+  // Stable id for idempotent curriculum imports.
+  curriculumKey String?        @unique @map("curriculum_key")
+  authorId      Int?           @map("author_id")
+  createdAt     DateTime       @default(now()) @map("created_at")
+  author        User?          @relation(fields: [authorId], references: [id], onDelete: SetNull)
+  tests         TestCase[]
+  solves        ProblemSolve[]
 
   @@map("problems")
 }
@@ -74,6 +84,8 @@ model ProblemSolve {
   userId    Int      @map("user_id")
   problemId Int      @map("problem_id")
   solvedAt  DateTime @default(now()) @map("solved_at")
+  // Language of the latest passing submission.
+  language  String   @default("blocks")
   user      User     @relation(fields: [userId], references: [id], onDelete: Cascade)
   problem   Problem  @relation(fields: [problemId], references: [id], onDelete: Cascade)
 

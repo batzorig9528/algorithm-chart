@@ -13,7 +13,10 @@ export function ExecutionConsole() {
     inputValue,
     setInputValue,
     submitInput,
+    language,
+    solveLanguages,
   } = useEditor();
+  const python = language === "python" && solveLanguages.length > 0;
   const consoleEnd = useRef<HTMLDivElement>(null);
   const [open, setOpen] = useState(true);
   // New output or an input prompt reopens a collapsed console.
@@ -51,7 +54,15 @@ export function ExecutionConsole() {
         {logs.length === 0 ? (
           <div className="console-empty">
             <p>
-              <b>Ажиллуулах</b> товчийг дарж үр дүнг энд харна.
+              {python ? (
+                <>
+                  <b>Шалгах</b> товчийг дарж үр дүнг энд харна.
+                </>
+              ) : (
+                <>
+                  <b>Ажиллуулах</b> товчийг дарж үр дүнг энд харна.
+                </>
+              )}
             </p>
           </div>
         ) : (

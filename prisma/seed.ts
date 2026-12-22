@@ -2,6 +2,9 @@ import "dotenv/config";
 import { createDb } from "../lib/server/db";
 import { hashPassword, normalizeEmail } from "../lib/server/auth";
 import { examples } from "../lib/examples";
+import { upsertCurriculum } from "./curriculum-seed";
+import { pythonCurriculum } from "./curriculum/python";
+import { cCurriculum } from "./curriculum/c";
 
 async function main() {
   const db = createDb(process.env.DATABASE_URL);
@@ -49,6 +52,16 @@ async function main() {
       });
       console.log(`Added tests to "${ex.title}".`);
     }
+
+    // TEE curriculum: independent of the starter-problem guard above. Safe to
+    // rerun - existing problems are never overwritten or deleted.
+    const curriculum = await upsertCurriculum(db, [
+      ...pythonCurriculum,
+      ...cCurriculum,
+    ]);
+    console.log(
+      `Curriculum: ${curriculum.created} created, ${curriculum.skipped} skipped, ${curriculum.backfilled} tests back-filled.`,
+    );
 
     const email = process.env.SEED_TEACHER_EMAIL;
     const password = process.env.SEED_TEACHER_PASSWORD;

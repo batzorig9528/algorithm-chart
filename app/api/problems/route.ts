@@ -4,6 +4,7 @@ import { isTeacher } from "@/lib/server/auth";
 import { currentUser } from "@/lib/server/session";
 import {
   createProblem,
+  DuplicateCurriculumKeyError,
   listProblems,
   parseProblemInput,
 } from "@/lib/server/problems";
@@ -31,6 +32,12 @@ export async function POST(request: Request) {
   if (!parsed.ok) {
     return NextResponse.json({ error: parsed.error }, { status: 400 });
   }
-  const problem = await createProblem(db, user.id, parsed.input);
-  return NextResponse.json({ problem }, { status: 201 });
+  try {
+    const problem = await createProblem(db, user.id, parsed.input);
+    return NextResponse.json({ problem }, { status: 201 });
+  } catch (e) {
+    if (e instanceof DuplicateCurriculumKeyError)
+      return NextResponse.json({ error: e.message }, { status: 409 });
+    throw e;
+  }
 }

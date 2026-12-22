@@ -16,7 +16,8 @@
     "db:deploy": "prisma migrate deploy",
     "db:seed": "prisma db seed",
     "db:studio": "prisma studio",
-    "pretest": "tsx scripts/prepare-test-db.ts"
+    "pretest": "tsx scripts/prepare-test-db.ts",
+    "verify:curriculum": "tsx scripts/verify-curriculum.ts"
   },
   "repository": {
     "type": "git",
@@ -52,5 +53,8 @@
     "tsx": "^4.23.15",
     "typescript": "^7.0.2"
   },
-  "private": true
+  "private": true,
+  "engines": {
+    "node": ">=22.13"
+  }
 }
